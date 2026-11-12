@@ -1,0 +1,19 @@
+Lista de compras - como armé el proyecto
+
+1) Android Studio: New Project -> Empty Views Activity (se llama Empty Activity en versiones
+   viejas). Nombre: ListaDeCompras. Language: Kotlin. Minimum SDK: API 24 (o el que salga por
+   defecto).
+
+2) Reemplacé el contenido de app/src/main/res/layout/activity_main.xml por el del archivo
+   activity_main.xml de esta carpeta.
+
+3) Reemplacé el contenido de app/src/main/java/com/example/listadecompras/MainActivity.kt por
+   el del archivo MainActivity.kt de esta carpeta.
+
+4) Para las consolas (EjerciciosBase.kt y PracticaKotlin.kt) creé un proyecto cualquiera en
+   Android Studio y agregué los archivos ahí, o los probé con la configuración de run que viene
+   por defecto. También se pueden probar en la consola de Kotlin que viene con IntelliJ.
+
+Lo del package: si al crear el proyecto les queda otro package (por ejemplo
+com.miempresa.listadecompras), hay que cambiar la primera línea de MainActivity.kt por el
+package que les dio Android Studio. Si no, no compila.

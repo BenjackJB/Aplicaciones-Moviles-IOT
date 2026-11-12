@@ -1,0 +1,51 @@
+# =====================================================================
+# Archivos que NO se suben al repositorio
+# Lo escribí yo para que GitHub no se llene de cosas que Android
+# Studio genera sola, ni de archivos pesados que no hacen falta.
+# =====================================================================
+
+# ---------------------------------------------------------------------
+# Basura que deja Windows / el explorador
+# ---------------------------------------------------------------------
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# ---------------------------------------------------------------------
+# Todo lo que Android Studio y Gradle regeneran solos.
+# Si borras estas carpetas, Gradle las vuelve a crear al abrir el
+# proyecto, asi que no hace falta subirlas.
+# ---------------------------------------------------------------------
+.gradle/
+build/
+.kotlin/
+local.properties
+*.iml
+.idea/
+captures/
+.externalNativeBuild
+.cxx/
+
+# ---------------------------------------------------------------------
+# Archivos pesados que jamas deben entrar al repo.
+# *.hprof es un volcado de memoria que se me genero una vez y pesaba
+# mas de 700 MB; los APK los vuelve a generar el compilador.
+# ---------------------------------------------------------------------
+*.hprof
+*.apk
+*.aab
+
+# ---------------------------------------------------------------------
+# Documentos del curso (material del profesor, no es mi codigo)
+# ---------------------------------------------------------------------
+/Eva2/*.docx
+/Eva2/*.pdf
+
+# ---------------------------------------------------------------------
+# Archivos sueltos de la raiz: al repo solo suben las tres carpetas
+# Eva2, ListaDeCompras y PerfilUsuario.
+# ---------------------------------------------------------------------
+/*.docx
+/*.pptx
+/*.zip
+/*.kt
