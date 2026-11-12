@@ -42,6 +42,7 @@ fun PantallaLogin(
     usuario: String,
     clave: String,
     error: Boolean = false,
+    mensajeError: String = "",
     onUsuarioChange: (String) -> Unit,
     onClaveChange: (String) -> Unit,
     onIngresar: () -> Unit
@@ -129,10 +130,12 @@ fun PantallaLogin(
         )
 
         // Si el login salió mal, muestro el aviso justo debajo de los campos.
+        // El texto lo manda el estado: puede ser clave mala, cuantos intentos
+        // quedan o la cuenta regresiva si está bloqueada.
         if (error) {
             Spacer(modifier = Modifier.height(12.dp))
             Text(
-                text = "Usuario o contraseña incorrectos",
+                text = mensajeError.ifEmpty { "Usuario o contraseña incorrectos" },
                 color = MaterialTheme.colorScheme.error,
                 style = MaterialTheme.typography.bodyMedium
             )

@@ -72,6 +72,7 @@ fun AplicacionAcceso(estado: EstadoAplicacion = viewModel()) {
             usuario = estado.usuarioIngresado,
             clave = estado.claveIngresada,
             error = estado.errorLogin,
+            mensajeError = estado.mensajeErrorLogin,
             onUsuarioChange = { estado.usuarioIngresado = it },
             onClaveChange = { estado.claveIngresada = it },
             onIngresar = {

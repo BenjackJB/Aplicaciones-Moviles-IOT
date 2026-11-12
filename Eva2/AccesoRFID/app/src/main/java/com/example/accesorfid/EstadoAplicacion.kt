@@ -10,17 +10,28 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
 import com.example.accesorfid.bluetooth.EstadoConexion
 import com.example.accesorfid.bluetooth.ServicioBluetooth
 import com.example.accesorfid.bluetooth.ServidorBluetooth
 import com.example.accesorfid.datos.BaseDatos
 import com.example.accesorfid.datos.EventoGuardado
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.util.concurrent.Executors
 
 // Estado global de la app. Uso un ViewModel porque sobrevive a cuando el
 // usuario gira el celular, asi no se pierde la conexion Bluetooth ni el
 // historial. Lo importante queda en SQLite (clase BaseDatos).
 class EstadoAplicacion(app: Application) : AndroidViewModel(app) {
+
+    companion object {
+        // Maximo de claves malas seguidas antes de bloquear el ingreso.
+        private const val MAX_INTENTOS = 3
+
+        // Cuanto dura el bloqueo cuando se llega al maximo: 30 segundos.
+        private const val BLOQUEO_MS = 30_000L
+    }
 
     // ---------------------------------------------------------------
     // Sesion
@@ -36,6 +47,20 @@ class EstadoAplicacion(app: Application) : AndroidViewModel(app) {
     var usuarioIngresado by mutableStateOf("")
 
     var errorLogin by mutableStateOf(false)
+
+    // Texto que se muestra debajo de los campos del login: avisa si la
+    // clave esta mal, cuantos intentos quedan y si la cuenta esta bloqueada.
+    var mensajeErrorLogin by mutableStateOf("")
+        private set
+
+    // Cuantos intentos fallidos seguidos llevo; vuelve a cero al entrar bien.
+    private var intentosFallidos = 0
+
+    // Hasta que momento (en milisegundos) esta bloqueado el ingreso.
+    private var bloqueoHasta = 0L
+
+    // Para que no se lancen dos cuentas regresivas al mismo tiempo.
+    private var bloqueoEnCurso = false
 
     // ---------------------------------------------------------------
     // Conexion Bluetooth
@@ -162,14 +187,28 @@ class EstadoAplicacion(app: Application) : AndroidViewModel(app) {
     // ---------------------------------------------------------------
     // Valido el login contra la tabla de usuarios de SQLite. La clave no se
     // compara tal cual: primero la paso a huella SHA-256 y comparo esa contra
-    // la que esta guardada en la base.
+    // la que esta guardada en la base. Ademas llevo la cuenta de los intentos
+    // fallidos: si son 3 seguidos bloqueo el ingreso 30 segundos, para que
+    // nadie pueda estar probando claves sin parar.
     fun ingresar(usuario: String, clave: String) {
+        // Mientras dure el bloqueo ni siquiera reviso la clave.
+        if (System.currentTimeMillis() < bloqueoHasta) {
+            errorLogin = true
+            mensajeErrorLogin = "Cuenta bloqueada por intentos fallidos, espera " +
+                "${segundosDeBloqueo()} segundos"
+            registrarEvento("Ingreso bloqueado, la cuenta esta en espera", BaseDatos.TIPO_SESION)
+            return
+        }
+
         if (base.usuarioValido(usuario, clave)) {
             sesionIniciada = true
             this.usuario = usuario.trim()
             usuarioIngresado = ""
             claveIngresada = ""
             errorLogin = false
+            mensajeErrorLogin = ""
+            // Entró bien, así que dejo los intentos fallidos en cero.
+            intentosFallidos = 0
             // Primero registro la sesion y despues recargo el historial, asi
             // el inicio tambien aparece en la bitacora.
             registrarEvento("Sesion iniciada por ${usuario.trim()}", BaseDatos.TIPO_SESION)
@@ -181,6 +220,50 @@ class EstadoAplicacion(app: Application) : AndroidViewModel(app) {
             // Se registra el intento fallido (sin la clave) como auditoria.
             val quién = usuario.trim().ifEmpty { "(sin usuario)" }
             registrarEvento("Intento de sesion fallido para $quién", BaseDatos.TIPO_SESION)
+            intentosFallidos++
+            if (intentosFallidos >= MAX_INTENTOS) {
+                // Llegue al maximo: bloqueo el ingreso y arranco la cuenta
+                // regresiva que va actualizando el mensaje en pantalla.
+                bloqueoHasta = System.currentTimeMillis() + BLOQUEO_MS
+                mensajeErrorLogin = "Cuenta bloqueada, espera ${segundosDeBloqueo()} segundos"
+                registrarEvento(
+                    "Cuenta bloqueada tras $MAX_INTENTOS intentos fallidos",
+                    BaseDatos.TIPO_SESION
+                )
+                arrancarCuentaBloqueo()
+            } else {
+                val faltan = MAX_INTENTOS - intentosFallidos
+                mensajeErrorLogin = "Usuario o contraseña incorrectos, te quedan " +
+                    "$faltan intentos"
+            }
+        }
+    }
+
+    // Segundos que faltan para que se levante el bloqueo. Le sumo 999 antes
+    // de dividir para que el 30.0 se muestre como 30 y no como 29.
+    private fun segundosDeBloqueo(): Int {
+        val restante = bloqueoHasta - System.currentTimeMillis()
+        return ((restante + 999) / 1000).toInt().coerceAtLeast(1)
+    }
+
+    // Cuenta regresiva del bloqueo: cada segundo refresco el mensaje con los
+    // segundos que faltan y, cuando se acaba, dejo el login como estaba
+    // para que se pueda volver a intentar. Uso viewModelScope para que corra
+    // en un hilo aparte y no congele la pantalla.
+    private fun arrancarCuentaBloqueo() {
+        if (bloqueoEnCurso) return
+        bloqueoEnCurso = true
+        viewModelScope.launch {
+            while (System.currentTimeMillis() < bloqueoHasta) {
+                mensajeErrorLogin = "Cuenta bloqueada, espera ${segundosDeBloqueo()} segundos"
+                delay(1000)
+            }
+            // Se termino el bloqueo: limpio todo y vuelvo a dejar intentar.
+            bloqueoHasta = 0L
+            intentosFallidos = 0
+            errorLogin = false
+            mensajeErrorLogin = ""
+            bloqueoEnCurso = false
         }
     }
 
