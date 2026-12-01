@@ -1,6 +1,7 @@
 package com.example.accesorfid.ui
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -15,16 +16,21 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.BluetoothDisabled
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -41,9 +47,12 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.example.accesorfid.EstadoAplicacion
 import com.example.accesorfid.bluetooth.EstadoConexion
+import com.example.accesorfid.wifi.ModoConexion
 
-// Pestaña de conexión. Acá se ve si el Bluetooth del celular está encendido,
-// se piden los permisos y se elige el módulo HC-05 con el que queremos hablar.
+// Pestaña de conexión. Acá se elige cómo hablar con la puerta:
+// por Bluetooth (módulo HC-05) o por WiFi (ESP32). En Bluetooth
+// se piden los permisos y se elige el módulo; en WiFi se entra
+// a la red del ESP32 y se usa su dirección IP.
 @Composable
 fun PantallaConexion(estado: EstadoAplicacion) {
 
@@ -96,188 +105,341 @@ fun PantallaConexion(estado: EstadoAplicacion) {
     Column(
         modifier = Modifier
             .fillMaxSize()
+            // La pantalla crece para abajo: con el selector WiFi y el
+            // teclado de la IP hace falta poder desplazarse.
+            .verticalScroll(rememberScrollState())
             .padding(16.dp)
     ) {
 
         // ---------------------------------------------------------
-        // Estado del Bluetooth del celular
+        // Tipo de conexión: Bluetooth o WiFi (ESP32)
         // ---------------------------------------------------------
         Card(modifier = Modifier.fillMaxWidth()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(16.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(
-                    imageVector = if (estado.bluetoothEncendido) {
-                        Icons.Default.Bluetooth
-                    } else {
-                        Icons.Default.BluetoothDisabled
-                    },
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary
+            Column(modifier = Modifier.padding(16.dp)) {
+                Text(
+                    text = "Tipo de conexión",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
                 )
-                Spacer(modifier = Modifier.width(16.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Bluetooth del celular",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
+                Text(
+                    text = "La app puede hablar con la puerta por Bluetooth (módulo HC-05) o por WiFi (ESP32). Solo se usa una a la vez.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    RadioButton(
+                        selected = estado.modoConexion == ModoConexion.BLUETOOTH,
+                        onClick = { estado.cambiarModoConexion(ModoConexion.BLUETOOTH) }
                     )
-                    Text(
-                        text = if (estado.bluetoothEncendido) "Encendido" else "Apagado - enciéndalo para continuar",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    Icon(
+                        imageVector = Icons.Default.Bluetooth,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary
                     )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(text = "Bluetooth (HC-05)")
                 }
-                IconButton(onClick = {
-                    estado.refrescarBluetooth()
-                    pedirPermisos()
-                }) {
-                    Icon(Icons.Default.Refresh, contentDescription = "Actualizar")
+
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    RadioButton(
+                        selected = estado.modoConexion == ModoConexion.WIFI,
+                        onClick = { estado.cambiarModoConexion(ModoConexion.WIFI) }
+                    )
+                    Icon(
+                        imageVector = Icons.Default.Wifi,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(text = "WiFi (ESP32)")
                 }
             }
         }
 
         Spacer(modifier = Modifier.height(16.dp))
 
-        // ---------------------------------------------------------
-        // Dispositivos vinculados
-        // ---------------------------------------------------------
-        Text(
-            text = "Dispositivos vinculados",
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.Bold
-        )
+        if (estado.modoConexion == ModoConexion.WIFI) {
+            // -----------------------------------------------------
+            // Panel WiFi: conexión con el ESP32
+            // -----------------------------------------------------
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Text(
+                        text = "Conexión con el ESP32",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "Primero únase a la red PuertaWiFi del ESP32 desde los ajustes del celular (no necesita internet ni router).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
 
-        Spacer(modifier = Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = estado.ipEsp32,
+                        onValueChange = { estado.ipEsp32 = it },
+                        label = { Text("Dirección IP del ESP32") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
 
-        // Si no hay ninguno vinculado le explico cómo emparejarlo desde
-        // los ajustes del celular.
-        if (vinculados.isEmpty()) {
-            Text(
-                text = "No hay dispositivos vinculados. Empareje el módulo HC-05 desde los ajustes del celular.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        } else {
-            LazyColumn(modifier = Modifier.height(200.dp)) {
-                items(vinculados) { (nombre, mac) ->
-                    Card(modifier = Modifier.padding(vertical = 4.dp)) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(12.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(text = nombre, fontWeight = FontWeight.Bold)
-                                Text(
-                                    text = mac,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    Button(
+                        onClick = { estado.conectarWifi(estado.ipEsp32) },
+                        enabled = estado.estadoConexion != EstadoConexion.CONECTANDO,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Conectar por WiFi")
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    // Abre la pantalla de WiFi del celular para unirse
+                    // a la red PuertaWiFi sin salir de la app.
+                    OutlinedButton(
+                        onClick = {
+                            try {
+                                contexto.startActivity(
+                                    Intent(android.provider.Settings.ACTION_WIFI_SETTINGS)
                                 )
+                            } catch (e: Exception) {
+                                // por si el celular no trae esa pantalla
                             }
-                            // El botón se deshabilita mientras está conectando
-                            // para no mandar dos conexiones juntas.
-                            Button(
-                                onClick = { estado.conectarA(nombre, mac) },
-                                enabled = estado.estadoConexion != EstadoConexion.CONECTANDO
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Abrir ajustes de WiFi")
+                    }
+
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    // Estado de la conexión con el ESP32
+                    val textoWifi = when (estado.estadoConexion) {
+                        EstadoConexion.CONECTADO ->
+                            "Conectado al ESP32 en ${estado.ipEsp32}"
+                        EstadoConexion.CONECTANDO ->
+                            "Conectando con el ESP32..."
+                        EstadoConexion.RECONECTANDO ->
+                            "Se cortó la WiFi, reconectando con el ESP32..."
+                        EstadoConexion.ERROR ->
+                            "No responde el ESP32. Revise que el celular esté en la red PuertaWiFi."
+                        EstadoConexion.DESCONECTADO ->
+                            "Sin conexión WiFi"
+                    }
+                    Text(
+                        text = textoWifi,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (estado.estadoConexion == EstadoConexion.ERROR) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+                    )
+
+                    // Qué tanto puede hacer el puente: con el firmware
+                    // nuevo llega todo (UID y bitácora), con el viejo
+                    // solo abrir, cerrar y estado.
+                    if (estado.estadoConexion == EstadoConexion.CONECTADO) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = if (estado.servicioWifi().firmwareCompleto) {
+                                "Puente completo: llegan UID, estado y bitácora."
+                            } else {
+                                "Puente básico: solo abrir, cerrar y estado (firmware del ESP32 sin actualizar)."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        } else {
+            // -----------------------------------------------------
+            // Sección Bluetooth (la original)
+            // -----------------------------------------------------
+
+            // -----------------------------------------------------
+            // Estado del Bluetooth del celular
+            // -----------------------------------------------------
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = if (estado.bluetoothEncendido) {
+                            Icons.Default.Bluetooth
+                        } else {
+                            Icons.Default.BluetoothDisabled
+                        },
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                    Spacer(modifier = Modifier.width(16.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Bluetooth del celular",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = if (estado.bluetoothEncendido) "Encendido" else "Apagado - enciéndalo para continuar",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    IconButton(onClick = {
+                        estado.refrescarBluetooth()
+                        pedirPermisos()
+                    }) {
+                        Icon(Icons.Default.Refresh, contentDescription = "Actualizar")
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(16.dp))
+
+            // -----------------------------------------------------
+            // Dispositivos vinculados
+            // -----------------------------------------------------
+            Text(
+                text = "Dispositivos vinculados",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold
+            )
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            // Si no hay ninguno vinculado le explico cómo emparejarlo desde
+            // los ajustes del celular.
+            if (vinculados.isEmpty()) {
+                Text(
+                    text = "No hay dispositivos vinculados. Empareje el módulo HC-05 desde los ajustes del celular.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else {
+                LazyColumn(modifier = Modifier.height(200.dp)) {
+                    items(vinculados) { (nombre, mac) ->
+                        Card(modifier = Modifier.padding(vertical = 4.dp)) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text("Conectar")
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(text = nombre, fontWeight = FontWeight.Bold)
+                                    Text(
+                                        text = mac,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                // El botón se deshabilita mientras está conectando
+                                // para no mandar dos conexiones juntas.
+                                Button(
+                                    onClick = { estado.conectarA(nombre, mac) },
+                                    enabled = estado.estadoConexion != EstadoConexion.CONECTANDO
+                                ) {
+                                    Text("Conectar")
+                                }
                             }
                         }
                     }
                 }
             }
-        }
 
-        Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(16.dp))
 
-        // ---------------------------------------------------------
-        // Modo servidor: permite que un segundo celular se conecte
-        // ---------------------------------------------------------
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.padding(16.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Compartir con otro celular",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = if (estado.estadoServidor == EstadoConexion.CONECTADO) {
-                                "Segundo celular conectado"
-                            } else if (estado.estadoServidor == EstadoConexion.CONECTANDO) {
-                                "Esperando segundo celular..."
-                            } else {
-                                "Apagado"
+            // -----------------------------------------------------
+            // Modo servidor: permite que un segundo celular se conecte
+            // -----------------------------------------------------
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Compartir con otro celular",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = if (estado.estadoServidor == EstadoConexion.CONECTADO) {
+                                    "Segundo celular conectado"
+                                } else if (estado.estadoServidor == EstadoConexion.CONECTANDO) {
+                                    "Esperando segundo celular..."
+                                } else {
+                                    "Apagado"
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = estado.estadoServidor != EstadoConexion.DESCONECTADO,
+                            onCheckedChange = { activo ->
+                                if (activo) estado.iniciarServidor() else estado.detenerServidor()
                             },
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            enabled = estado.bluetoothEncendido
                         )
                     }
-                    Switch(
-                        checked = estado.estadoServidor != EstadoConexion.DESCONECTADO,
-                        onCheckedChange = { activo ->
-                            if (activo) estado.iniciarServidor() else estado.detenerServidor()
-                        },
-                        enabled = estado.bluetoothEncendido
-                    )
-                }
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = "Active esto en un celular y use la app VigiaRFID en otro para ver los accesos a distancia.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        }
-
-        Spacer(modifier = Modifier.height(16.dp))
-
-        // ---------------------------------------------------------
-        // Reconexion automatica
-        // ---------------------------------------------------------
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.padding(16.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Reconexión automática",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = "Si se corta la conexión, la app vuelve a conectarse sola cada 3 segundos con el último módulo usado.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Switch(
-                        checked = estado.reconexionAutomatica,
-                        onCheckedChange = { estado.cambiarReconexionAutomatica(it) },
-                        enabled = estado.bluetoothEncendido
-                    )
-                }
-                val mac = estado.servicioBluetooth().macRecordada
-                if (mac != null) {
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = "Último módulo: $mac",
+                        text = "Active esto en un celular y use la app VigiaRFID en otro para ver los accesos a distancia.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
+
+            Spacer(modifier = Modifier.height(16.dp))
+
+            // -----------------------------------------------------
+            // Reconexion automatica
+            // -----------------------------------------------------
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Reconexión automática",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "Si se corta la conexión, la app vuelve a conectarse sola cada 3 segundos con el último módulo usado.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = estado.reconexionAutomatica,
+                            onCheckedChange = { estado.cambiarReconexionAutomatica(it) },
+                            enabled = estado.bluetoothEncendido
+                        )
+                    }
+                    val mac = estado.servicioBluetooth().macRecordada
+                    if (mac != null) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "Último módulo: $mac",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(16.dp))
         }
 
-        Spacer(modifier = Modifier.height(16.dp))
-
         // ---------------------------------------------------------
-        // Desconexion
+        // Desconexion (compartida por las dos vias)
         // ---------------------------------------------------------
         if (estado.estadoConexion == EstadoConexion.CONECTADO ||
             estado.estadoConexion == EstadoConexion.RECONECTANDO

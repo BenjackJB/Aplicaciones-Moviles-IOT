@@ -36,6 +36,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.accesorfid.EstadoAplicacion
 import com.example.accesorfid.bluetooth.EstadoConexion
+import com.example.accesorfid.wifi.ModoConexion
 
 // Pestaña de monitoreo. Muestra en vivo lo que manda el Arduino: el estado
 // de la conexión, si la puerta está abierta o cerrada y el último UID leído.
@@ -67,8 +68,15 @@ fun PantallaMonitoreo(estado: EstadoAplicacion) {
                 Spacer(modifier = Modifier.height(8.dp))
 
                 // Armo el texto del estado según lo que tenga la conexión.
+                // Si es WiFi, muestro la IP del ESP32; si es Bluetooth,
+                // el nombre del módulo HC-05.
                 val textoEstado = when (estado.estadoConexion) {
-                    EstadoConexion.CONECTADO -> "Conectado a ${estado.nombreDispositivo}"
+                    EstadoConexion.CONECTADO ->
+                        if (estado.modoConexion == ModoConexion.WIFI) {
+                            "Conectado al ESP32 (${estado.ipEsp32})"
+                        } else {
+                            "Conectado a ${estado.nombreDispositivo}"
+                        }
                     EstadoConexion.CONECTANDO -> "Conectando..."
                     EstadoConexion.RECONECTANDO -> "Reconectando automáticamente..."
                     EstadoConexion.DESCONECTADO -> "Sin conexión"

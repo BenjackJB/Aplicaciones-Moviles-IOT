@@ -145,8 +145,9 @@ fun ContenidoConNavegacion(estado: EstadoAplicacion) {
                 .fillMaxSize()
                 .padding(relleno)
         ) {
-            // Fila chiquita con el usuario que entró y el estado del
-            // Bluetooth, así se ve de un vistazo en cualquier pestaña.
+            // Fila chiquita con el usuario que entró y el estado de la
+            // conexión (Bluetooth o WiFi), así se ve de un vistazo en
+            // cualquier pestaña.
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -158,12 +159,22 @@ fun ContenidoConNavegacion(estado: EstadoAplicacion) {
                     style = MaterialTheme.typography.bodySmall
                 )
                 Text(
-                    text = when (estado.estadoConexion) {
-                        com.example.accesorfid.bluetooth.EstadoConexion.CONECTADO -> "Bluetooth: conectado"
-                        com.example.accesorfid.bluetooth.EstadoConexion.CONECTANDO -> "Bluetooth: conectando"
-                        com.example.accesorfid.bluetooth.EstadoConexion.RECONECTANDO -> "Bluetooth: reconectando"
-                        com.example.accesorfid.bluetooth.EstadoConexion.ERROR -> "Bluetooth: error"
-                        else -> "Bluetooth: sin conexión"
+                    text = run {
+                        // La vía que está usando la app ahora mismo
+                        val via = if (estado.modoConexion ==
+                            com.example.accesorfid.wifi.ModoConexion.WIFI
+                        ) {
+                            "WiFi"
+                        } else {
+                            "Bluetooth"
+                        }
+                        when (estado.estadoConexion) {
+                            com.example.accesorfid.bluetooth.EstadoConexion.CONECTADO -> "$via: conectado"
+                            com.example.accesorfid.bluetooth.EstadoConexion.CONECTANDO -> "$via: conectando"
+                            com.example.accesorfid.bluetooth.EstadoConexion.RECONECTANDO -> "$via: reconectando"
+                            com.example.accesorfid.bluetooth.EstadoConexion.ERROR -> "$via: error"
+                            else -> "$via: sin conexión"
+                        }
                     },
                     style = MaterialTheme.typography.bodySmall
                 )

@@ -16,6 +16,8 @@ import com.example.accesorfid.bluetooth.ServicioBluetooth
 import com.example.accesorfid.bluetooth.ServidorBluetooth
 import com.example.accesorfid.datos.BaseDatos
 import com.example.accesorfid.datos.EventoGuardado
+import com.example.accesorfid.wifi.ClienteWifi
+import com.example.accesorfid.wifi.ModoConexion
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.concurrent.Executors
@@ -77,6 +79,17 @@ class EstadoAplicacion(app: Application) : AndroidViewModel(app) {
 
     var bluetoothEncendido by mutableStateOf(false)
         private set
+
+    /**
+     * Que vias esta usando la app para hablar con la puerta:
+     * Bluetooth (HC-05) o WiFi (ESP32). Solo una a la vez.
+     */
+    var modoConexion by mutableStateOf(ModoConexion.BLUETOOTH)
+        private set
+
+    // ---------------------------------------------------------------
+    // Conexion WiFi (ESP32)
+    // ---------------------------------------------------------------
 
     // ---------------------------------------------------------------
     // Datos recibidos del Arduino (RFID)
@@ -166,6 +179,30 @@ class EstadoAplicacion(app: Application) : AndroidViewModel(app) {
         alCambiarEstado = { nuevo -> estadoServidor = nuevo }
     )
 
+    // Cliente WiFi hacia el ESP32. Mismo esquema que el servicio
+    // Bluetooth: recibe las lineas con el mismo procesador y avisa
+    // los cambios de estado, asi la app funciona igual este
+    // conectada por Bluetooth o por WiFi.
+    private val clienteWifi: ClienteWifi = ClienteWifi(
+        contexto = getApplication(),
+        alRecibirLinea = { linea -> procesarLineaRecibida(linea) },
+        alCambiarEstado = { nuevo ->
+            val anterior = estadoConexion
+            estadoConexion = nuevo
+            when {
+                nuevo == EstadoConexion.RECONECTANDO && anterior != EstadoConexion.RECONECTANDO ->
+                    registrarEvento("Reconectando con el ESP32...", BaseDatos.TIPO_SISTEMA)
+                nuevo == EstadoConexion.CONECTADO && anterior == EstadoConexion.RECONECTANDO ->
+                    registrarEvento("Conexion WiFi restablecida", BaseDatos.TIPO_SISTEMA)
+                nuevo == EstadoConexion.CONECTADO && anterior == EstadoConexion.CONECTANDO ->
+                    registrarEvento("Conexion WiFi establecida con el ESP32", BaseDatos.TIPO_SISTEMA)
+            }
+        }
+    )
+
+    /** Direccion IP del ESP32 (la red propia del ESP32 es 192.168.4.1). */
+    var ipEsp32 by mutableStateOf(clienteWifi.ipGuardada())
+
     /** Reconexion automatica activada por el usuario (guardada en preferencias). */
     var reconexionAutomatica by mutableStateOf(servicio.reconexionActivada())
         private set
@@ -173,6 +210,8 @@ class EstadoAplicacion(app: Application) : AndroidViewModel(app) {
     fun servicioBluetooth(): ServicioBluetooth = servicio
 
     fun servidorBluetooth(): ServidorBluetooth = servidor
+
+    fun servicioWifi(): ClienteWifi = clienteWifi
 
     init {
         // Apenas se crea la app cuento los eventos guardados para el contador.
@@ -269,6 +308,7 @@ class EstadoAplicacion(app: Application) : AndroidViewModel(app) {
 
     fun salir() {
         servicio.desconectar()
+        clienteWifi.desconectar()
         sesionIniciada = false
         usuario = ""
         usuarioIngresado = ""
@@ -329,6 +369,11 @@ class EstadoAplicacion(app: Application) : AndroidViewModel(app) {
     }
 
     fun conectarA(nombre: String, mac: String) {
+        // Si estaba en modo WiFi, corto esa via y vuelvo a Bluetooth
+        if (modoConexion != ModoConexion.BLUETOOTH) {
+            clienteWifi.desconectar()
+            modoConexion = ModoConexion.BLUETOOTH
+        }
         val manager = getApplication<Application>()
             .getSystemService(android.content.Context.BLUETOOTH_SERVICE)
                 as android.bluetooth.BluetoothManager
@@ -339,14 +384,57 @@ class EstadoAplicacion(app: Application) : AndroidViewModel(app) {
     }
 
     fun desconectar() {
-        servicio.desconectar()
+        // Se corta la via que este activa: Bluetooth o WiFi
+        when (modoConexion) {
+            ModoConexion.BLUETOOTH -> servicio.desconectar()
+            ModoConexion.WIFI -> clienteWifi.desconectar()
+        }
         nombreDispositivo = ""
         registrarEvento("Desconexion manual", BaseDatos.TIPO_SISTEMA)
+    }
+
+    // ---------------------------------------------------------------
+    // Acciones de la conexion WiFi (ESP32)
+    // ---------------------------------------------------------------
+    // Conecto con el ESP32 por su red PuertaWiFi. Si había una
+    // conexion Bluetooth activa, se corta primero: solo puede
+    // estar funcionando una via a la vez.
+    fun conectarWifi(ip: String) {
+        if (modoConexion != ModoConexion.WIFI) {
+            servicio.desconectar()
+            modoConexion = ModoConexion.WIFI
+        }
+        val direccion = ip.trim().ifEmpty { "192.168.4.1" }
+        ipEsp32 = direccion
+        clienteWifi.conectar(direccion)
+        registrarEvento("Conectando por WiFi a $direccion", BaseDatos.TIPO_SISTEMA)
+    }
+
+    // Cambio el tipo de conexion elegido en la pantalla. Si había
+    // algo conectado, se corta para no mezclar las dos vias.
+    fun cambiarModoConexion(modo: ModoConexion) {
+        if (modo == modoConexion) return
+        when (modoConexion) {
+            ModoConexion.BLUETOOTH -> servicio.desconectar()
+            ModoConexion.WIFI -> clienteWifi.desconectar()
+        }
+        modoConexion = modo
+        registrarEvento(
+            if (modo == ModoConexion.WIFI) {
+                "Modo de conexion: WiFi (ESP32)"
+            } else {
+                "Modo de conexion: Bluetooth"
+            },
+            BaseDatos.TIPO_SISTEMA
+        )
     }
 
     // Intento conectarme sola con el ultimo modulo usado; devuelvo true si
     // de verdad lance el intento. Lo probe unas veces y asi me funciono.
     fun intentarReconexionAutomatica(): Boolean {
+        // La reconexion automatica del Bluetooth solo aplica en
+        // modo Bluetooth; el WiFi se reconecta solo desde su cliente.
+        if (modoConexion == ModoConexion.WIFI) return false
         if (!reconexionAutomatica) return false
         if (servicio.macRecordada == null) return false
         if (!servicio.estaEncendido()) return false
@@ -427,9 +515,23 @@ class EstadoAplicacion(app: Application) : AndroidViewModel(app) {
             registrarEvento("No se pudo enviar, sin conexion", BaseDatos.TIPO_COMANDO)
             return
         }
-        servicio.enviar(comando)
-        ultimoComandoEnviado = comando
-        registrarEvento("Enviado: $comando", BaseDatos.TIPO_COMANDO)
+        // El comando sale por la via que este activa ahora mismo
+        val mandado = when (modoConexion) {
+            ModoConexion.BLUETOOTH -> {
+                servicio.enviar(comando)
+                true
+            }
+            ModoConexion.WIFI -> clienteWifi.enviar(comando)
+        }
+        if (mandado) {
+            ultimoComandoEnviado = comando
+            registrarEvento("Enviado: $comando", BaseDatos.TIPO_COMANDO)
+        } else {
+            registrarEvento(
+                "Comando $comando no disponible por WiFi con el ESP32 actual",
+                BaseDatos.TIPO_COMANDO
+            )
+        }
     }
 
     // ---------------------------------------------------------------
@@ -484,7 +586,10 @@ class EstadoAplicacion(app: Application) : AndroidViewModel(app) {
                 agregarABitacora("Segundo celular envio: $valor", BaseDatos.TIPO_COMANDO, false)
                 // el segundo celular puede pedirnos abrir o cerrar la puerta
                 if (estadoConexion == EstadoConexion.CONECTADO) {
-                    servicio.enviar(valor)
+                    when (modoConexion) {
+                        ModoConexion.BLUETOOTH -> servicio.enviar(valor)
+                        ModoConexion.WIFI -> clienteWifi.enviar(valor)
+                    }
                     ultimoComandoEnviado = valor
                 }
             }
@@ -531,6 +636,7 @@ class EstadoAplicacion(app: Application) : AndroidViewModel(app) {
     override fun onCleared() {
         servidor.detener()
         servicio.desconectar()
+        clienteWifi.desconectar()
         hiloBase.shutdown()
         super.onCleared()
     }

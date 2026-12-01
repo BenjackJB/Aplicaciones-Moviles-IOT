@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Android 9 en adelante bloquea el trafico http sin cifrar por
+  defecto. Este archivo lo que hace es abrir una excepcion solo
+  para la IP del ESP32 (el puente WiFi del proyecto), que corre
+  un servidor web simple sin HTTPS. Cualquier otra direccion http
+  queda bloqueada igual que antes.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">192.168.4.1</domain>
+    </domain-config>
+</network-security-config>
