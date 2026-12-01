@@ -2,26 +2,33 @@
  * ============================================================
  *  Sistema de Control de Acceso RFID con Bluetooth
  * ============================================================
- *  Arduino UNO + MFRC522 + LCD 16x2 I2C + Servomotor SG90 + HC-05
+ *  Arduino UNO + MFRC522 + LCD 16x2 I2C + Servomotor SG90
+ *  + modulo HC-05 + 2 LEDs + zumbador
  *
- *  Este sketch corrige los problemas que tuvo la version anterior:
- *   1. LCD sin funcionamiento: ahora se usa LiquidCrystal_I2C
- *      con la direccion correcta 0x27 y se enciende el backlight
- *      explicitamente con lcd.backlight() (sin esto la pantalla
- *      queda apagada aunque el modulo este bien conectado).
- *   2. Sin configuracion de Bluetooth: se agrega el modulo HC-05
- *      por SoftwareSerial. El Arduino ahora recibe comandos desde
- *      la aplicacion Android y envia los eventos de acceso.
+ *  Los pines de este sketch son los mismos del circuito
+ *  "Arduino RFID Door Lock" del sitio Tinkered, para que el
+ *  cableado que ya armes no se tenga que volver a cambiar:
+ *
+ *    LED verde ........... D2
+ *    LED rojo ............ D3
+ *    Zumbador ............ D4
+ *    Servomotor .......... D6
+ *    HC-05 RX (Arduino) .. D7  (recibe del TX del HC-05)
+ *    HC-05 TX (Arduino) .. D8  (va al RX del HC-05 por el divisor)
+ *    RC522 RST ........... D9
+ *    RC522 SS (SDA) ...... D10
+ *    LCD I2C ............. A4 (SDA) y A5 (SCL), direccion 0x27
  *
  *  Protocolo de mensajes (texto por linea, formato CLAVE:VALOR):
  *   Recibe desde la app:
- *     PUERTA:ABRIR     -> abre la puerta (servo a 70)
- *     PUERTA:CERRAR    -> cierra la puerta (servo a 160)
+ *     PUERTA:ABRIR     -> abre la puerta (servo a 90)
+ *     PUERTA:CERRAR    -> cierra la puerta (servo a 0)
  *     ANGULO:90        -> mueve el servo a un angulo especifico
- *     LAMPARA:ON       -> enciende la lampara (pin 4)
- *     LAMPARA:OFF      -> apaga la lampara
+ *     LAMPARA:ON       -> enciende los dos LEDs como lampara
+ *     LAMPARA:OFF      -> apaga la lampara y vuelve al estado
  *     MODO:Manual      -> cambia el modo de operacion
  *     DATO:hola        -> recibe un dato libre y lo confirma
+ *     STATUS           -> consulta el estado de la puerta
  *
  *   Envia hacia la app:
  *     UID:A4964302     -> cuando se lee una tarjeta
@@ -32,6 +39,7 @@
  *     LAMPARA:ON/OFF   -> estado de la lampara
  *     MODO:...         -> modo actual confirmado
  *     DATO:...         -> eco del dato recibido
+ *     UNLOCKED/LOCKED  -> respuesta al comando STATUS
  * ============================================================
  */
 
@@ -43,102 +51,97 @@
 #include <SoftwareSerial.h>
 
 // ------------------------------------------------------------
-// Pines
+// Pines: los mismos del circuito de Tinkered
 // ------------------------------------------------------------
-// MFRC522 (SPI): SS=10, MOSI=11, MISO=12, SCK=13, RST=9
-#define PIN_RC522_SS   10
-#define PIN_RC522_RST  9
-
-// Servomotor de la cerradura
-#define PIN_SERVO      5
-
-// Lampara de la puerta (LED)
-#define PIN_LAMPARA    4
-
-// HC-05 por SoftwareSerial: RX=2 (del Arduino), TX=3 (al Arduino)
-#define PIN_BT_RX      2
-#define PIN_BT_TX      3
+#define PIN_LED_VERDE   2
+#define PIN_LED_ROJO    3
+#define PIN_ZUMBADOR    4
+#define PIN_SERVO       6
+#define PIN_BT_RX       7
+#define PIN_BT_TX       8
+#define PIN_RC522_RST   9
+#define PIN_RC522_SS    10
 
 // ------------------------------------------------------------
 // Objetos
 // ------------------------------------------------------------
 MFRC522 mfrc522(PIN_RC522_SS, PIN_RC522_RST);
-
-// Direccion I2C del LCD 16x2. La mayoria de los modulos con
-// el chip PCF8574 tienen 0x27. Si no enciende, probar 0x3F.
 LiquidCrystal_I2C lcd(0x27, 16, 2);
-
 Servo servoCerradura;
-
-// RX del Bluetooth recibe lo que manda el celular (TX del HC-05)
-SoftwareSerial bt(PIN_BT_RX, PIN_BT_TX); // RX, TX
+SoftwareSerial bt(PIN_BT_RX, PIN_BT_TX);
 
 // ------------------------------------------------------------
 // Constantes del sistema
 // ------------------------------------------------------------
-// UID de la tarjeta autorizada (misma del proyecto anterior)
-const byte UID_AUTORIZADO[4] = {0xA4, 0x96, 0x43, 0x02};
+// Tarjetas autorizadas (UID de 4 bytes). Con la app conectada
+// se acerca la tarjeta y el UID sale en la bitacora; si el
+// suyo da distinto, se cambia por el que aparezca ahi.
+const byte UID_AUTORIZADO[][4] = {
+  {0xA4, 0x96, 0x43, 0x02}
+};
+const byte CANT_UIDS = sizeof(UID_AUTORIZADO) / sizeof(UID_AUTORIZADO[0]);
 
-// Angulos del servo para abrir y cerrar
-const int ANGULO_ABIERTO  = 70;
-const int ANGULO_CERRADO  = 160;
+// Angulos del servo: 0 cierra y 90 abre (los del circuito)
+const int ANGULO_CERRADO = 0;
+const int ANGULO_ABIERTO = 90;
+
+// La puerta se vuelve a cerrar sola despues de 5 segundos
+const unsigned long TIEMPO_CIERRE_MS = 5000;
+
+// Cuanto tiempo se queda un mensaje fijo en el LCD
+const unsigned long DURACION_MENSAJE_MS = 2000;
 
 // ------------------------------------------------------------
 // Variables de estado
 // ------------------------------------------------------------
-bool puertaAbierta   = false;
+bool puertaAbierta = false;
 bool lamparaEncendida = false;
-String modoOperacion  = "Manual";
+bool cierreProgramado = false;
+unsigned long momentoApertura = 0;
 
-// Buffer para ir juntando lo que llega por Bluetooth hasta
-// encontrar el salto de linea
+String modoOperacion = "Manual";
+
+// Junto lo que llega por Bluetooth hasta el salto de linea
 String entradaBt = "";
+bool descartandoLinea = false;
 
-// Tiempo de la ultima lectura de tarjeta (para no leer la
-// misma tarjeta muchas veces seguidas)
+// El LCD vuelve al estado de la puerta solo
+bool mensajeEnPantalla = false;
+unsigned long momentoMensaje = 0;
+
+// Para no leer la misma tarjeta muchas veces seguidas
 unsigned long ultimaLectura = 0;
 
 // ------------------------------------------------------------
 // Setup
 // ------------------------------------------------------------
 void setup() {
-  // Serial del monitor (solo para depuracion)
-  Serial.begin(9600);
+  // Serial del monitor a 115200, igual que la guia de montaje
+  Serial.begin(115200);
 
-  // Bluetooth a 9600 (velocidad por defecto del HC-05 en modo dato)
+  // Bluetooth a 9600, la velocidad por defecto del HC-05
   bt.begin(9600);
 
-  // Lampara
-  pinMode(PIN_LAMPARA, OUTPUT);
-  digitalWrite(PIN_LAMPARA, LOW);
+  pinMode(PIN_LED_VERDE, OUTPUT);
+  pinMode(PIN_LED_ROJO, OUTPUT);
+  pinMode(PIN_ZUMBADOR, OUTPUT);
+  digitalWrite(PIN_LED_VERDE, LOW);
+  digitalWrite(PIN_LED_ROJO, LOW);
 
-  // Servomotor: arranca cerrado
+  // El servo arranca cerrado
   servoCerradura.attach(PIN_SERVO);
   servoCerradura.write(ANGULO_CERRADO);
 
-  // LCD I2C
-  // init() inicializa el modulo pero NO enciende la luz de
-  // fondo. Sin la linea siguiente la pantalla se ve muerta,
-  // que era justamente el problema de la version anterior.
+  // LCD. Si no enciende, probar la direccion 0x3F en vez de 0x27
   lcd.init();
   lcd.backlight();
-  lcd.clear();
-  lcd.setCursor(0, 0);
-  lcd.print("Control Acceso");
-  lcd.setCursor(0, 1);
-  lcd.print("RFID + BT Listo");
+  mostrarMensaje("Control Acceso", "RFID + BT Listo");
 
-  // SPI y MFRC522
+  // Lector RFID
   SPI.begin();
   mfrc522.PCD_Init();
 
-  // Mensaje de bienvenida por Bluetooth hacia la app
-  bt.println("MODO:Manual");
-  bt.println("PUERTA:CERRADA");
-  bt.println("LAMPARA:OFF");
-
-  delay(2000);
-  mostrarEstadoPuerta();
+  Serial.println(F("Control de acceso RFID listo"));
 }
 
 // ------------------------------------------------------------
@@ -147,6 +150,8 @@ void setup() {
 void loop() {
   leerBluetooth();
   leerTarjeta();
+  revisarCierreAutomatico();
+  revisarPantalla();
 }
 
 // ------------------------------------------------------------
@@ -156,15 +161,18 @@ void leerBluetooth() {
   while (bt.available()) {
     char c = bt.read();
     if (c == '\n' || c == '\r') {
-      if (entradaBt.length() > 0) {
+      if (!descartandoLinea && entradaBt.length() > 0) {
         procesarComando(entradaBt);
-        entradaBt = "";
       }
-    } else {
+      entradaBt = "";
+      descartandoLinea = false;
+    } else if (!descartandoLinea) {
       entradaBt += c;
-      // proteccion contra lineas demasiado largas
-      if (entradaBt.length() > 60) {
+      // proteccion contra lineas demasiado largas: si se pasa
+      // del limite, se tira entera hasta el proximo salto de linea
+      if (entradaBt.length() >= 80) {
         entradaBt = "";
+        descartandoLinea = true;
       }
     }
   }
@@ -174,8 +182,15 @@ void leerBluetooth() {
 // Procesa un comando con formato CLAVE:VALOR
 // ------------------------------------------------------------
 void procesarComando(String linea) {
-  Serial.print("BT recibe: ");
+  Serial.print("La app manda: ");
   Serial.println(linea);
+  linea.trim();
+
+  // STATUS no lleva dos puntos: es una consulta simple
+  if (linea == "STATUS") {
+    bt.println(puertaAbierta ? "UNLOCKED" : "LOCKED");
+    return;
+  }
 
   int separador = linea.indexOf(':');
   if (separador < 0) return;
@@ -197,11 +212,7 @@ void procesarComando(String linea) {
   else if (clave == "ANGULO") {
     int angulo = valor.toInt();
     if (angulo >= 0 && angulo <= 180) {
-      servoCerradura.write(angulo);
-      puertaAbierta = (angulo == ANGULO_ABIERTO);
-      bt.print("PUERTA:");
-      bt.println(puertaAbierta ? "ABIERTA" : "CERRADA");
-      mostrarAngulo(angulo);
+      moverAngulo(angulo);
     }
   }
   else if (clave == "LAMPARA") {
@@ -216,24 +227,12 @@ void procesarComando(String linea) {
     modoOperacion = valor;
     bt.print("MODO:");
     bt.println(modoOperacion);
-    lcd.clear();
-    lcd.setCursor(0, 0);
-    lcd.print("Modo:");
-    lcd.setCursor(0, 1);
-    lcd.print(modoOperacion);
-    delay(1500);
-    mostrarEstadoPuerta();
+    mostrarMensaje("Modo:", modoOperacion);
   }
   else if (clave == "DATO") {
     bt.print("DATO:");
     bt.println(valor);
-    lcd.clear();
-    lcd.setCursor(0, 0);
-    lcd.print("Dato recibido");
-    lcd.setCursor(0, 1);
-    lcd.print(valor.substring(0, 16));
-    delay(1500);
-    mostrarEstadoPuerta();
+    mostrarMensaje("Dato recibido", valor);
   }
 }
 
@@ -243,27 +242,69 @@ void procesarComando(String linea) {
 void abrirPuerta() {
   servoCerradura.write(ANGULO_ABIERTO);
   puertaAbierta = true;
-  bt.println("PUERTA:ABIERTA");
+  cierreProgramado = true;
+  momentoApertura = millis();
+  pintarLuces();
   mostrarEstadoPuerta();
+  bt.println("PUERTA:ABIERTA");
 }
 
 void cerrarPuerta() {
   servoCerradura.write(ANGULO_CERRADO);
   puertaAbierta = false;
-  bt.println("PUERTA:CERRADA");
+  cierreProgramado = false;
+  pintarLuces();
   mostrarEstadoPuerta();
+  bt.println("PUERTA:CERRADA");
+}
+
+void moverAngulo(int angulo) {
+  servoCerradura.write(angulo);
+  puertaAbierta = (angulo >= 45);
+  // el angulo lo maneja la app directo, asi que aca no se
+  // programa el cierre automatico
+  cierreProgramado = false;
+  pintarLuces();
+  mostrarAngulo(angulo);
+  bt.println(puertaAbierta ? "PUERTA:ABIERTA" : "PUERTA:CERRADA");
 }
 
 void encenderLampara() {
-  digitalWrite(PIN_LAMPARA, HIGH);
   lamparaEncendida = true;
+  pintarLuces();
   bt.println("LAMPARA:ON");
 }
 
 void apagarLampara() {
-  digitalWrite(PIN_LAMPARA, LOW);
   lamparaEncendida = false;
+  pintarLuces();
   bt.println("LAMPARA:OFF");
+}
+
+// Este circuito no tiene un foco aparte para la lampara de la
+// app, asi que se usan los dos LEDs encendidos a la vez. Cuando
+// la lampara esta apaga, los LEDs vuelven a mostrar el estado
+// de la puerta (verde = abierta, rojo = cerrada).
+void pintarLuces() {
+  if (lamparaEncendida) {
+    digitalWrite(PIN_LED_VERDE, HIGH);
+    digitalWrite(PIN_LED_ROJO, HIGH);
+  } else if (puertaAbierta) {
+    digitalWrite(PIN_LED_VERDE, HIGH);
+    digitalWrite(PIN_LED_ROJO, LOW);
+  } else {
+    digitalWrite(PIN_LED_VERDE, LOW);
+    digitalWrite(PIN_LED_ROJO, HIGH);
+  }
+}
+
+// ------------------------------------------------------------
+// Cierre automatico de la puerta
+// ------------------------------------------------------------
+void revisarCierreAutomatico() {
+  if (cierreProgramado && millis() - momentoApertura >= TIEMPO_CIERRE_MS) {
+    cerrarPuerta();
+  }
 }
 
 // ------------------------------------------------------------
@@ -287,47 +328,68 @@ void leerTarjeta() {
   uid.toUpperCase();
 
   // Envia el UID leido hacia la aplicacion
+  Serial.print("UID:");
+  Serial.println(uid);
   bt.print("UID:");
   bt.println(uid);
 
-  // Valida contra la tarjeta autorizada
-  bool autorizada = true;
-  for (byte i = 0; i < mfrc522.uid.size; i++) {
-    if (mfrc522.uid.uidByte[i] != UID_AUTORIZADO[i]) {
-      autorizada = false;
-      break;
-    }
-  }
-
-  // Muestra el resultado en el LCD y lo envia a la app
-  lcd.clear();
-  lcd.setCursor(0, 0);
-  lcd.print("UID:");
-  lcd.print(uid.substring(0, 12));
-
-  if (autorizada) {
+  if (tarjetaAutorizada(mfrc522.uid.uidByte, mfrc522.uid.size)) {
     bt.println("RESULTADO:OK");
     abrirPuerta();
-    lcd.setCursor(0, 1);
-    lcd.print("Acceso concedido");
-    delay(3000);
-    cerrarPuerta();
+    mostrarMensaje("Acceso concedido", "Puerta abierta");
+    tonoAcierto();
   } else {
     bt.println("RESULTADO:NO");
-    lcd.setCursor(0, 1);
-    lcd.print("Tarjeta no autorizada");
-    delay(2000);
-    mostrarEstadoPuerta();
+    mostrarMensaje("Acceso denegado", "Tarjeta invalida");
+    tonoError();
   }
 
   mfrc522.PICC_HaltA();
   mfrc522.PCD_StopCrypto1();
 }
 
+// Compara el UID leido con los de la lista de autorizados
+bool tarjetaAutorizada(const byte *uid, byte tamano) {
+  // las tarjetas de este proyecto traen UID de 4 bytes
+  if (tamano != 4) return false;
+
+  for (byte n = 0; n < CANT_UIDS; n++) {
+    bool igual = true;
+    for (byte j = 0; j < 4; j++) {
+      if (UID_AUTORIZADO[n][j] != uid[j]) {
+        igual = false;
+        break;
+      }
+    }
+    if (igual) return true;
+  }
+  return false;
+}
+
+// ------------------------------------------------------------
+// Sonidos del zumbador
+// ------------------------------------------------------------
+void tonoAcierto() {
+  tone(PIN_ZUMBADOR, 1200, 120);
+  delay(140);
+  tone(PIN_ZUMBADOR, 1700, 140);
+  delay(170);
+  noTone(PIN_ZUMBADOR);
+}
+
+void tonoError() {
+  tone(PIN_ZUMBADOR, 300, 220);
+  delay(260);
+  tone(PIN_ZUMBADOR, 220, 260);
+  delay(300);
+  noTone(PIN_ZUMBADOR);
+}
+
 // ------------------------------------------------------------
 // Pantalla LCD
 // ------------------------------------------------------------
 void mostrarEstadoPuerta() {
+  mensajeEnPantalla = false;
   lcd.clear();
   lcd.setCursor(0, 0);
   lcd.print("Puerta:");
@@ -335,11 +397,24 @@ void mostrarEstadoPuerta() {
   lcd.print(puertaAbierta ? "ABIERTA" : "CERRADA");
 }
 
-void mostrarAngulo(int angulo) {
+// Muestra un mensaje por 2 segundos y despues vuelve el estado
+void mostrarMensaje(String fila1, String fila2) {
   lcd.clear();
   lcd.setCursor(0, 0);
-  lcd.print("Servo:");
+  lcd.print(fila1.substring(0, 16));
   lcd.setCursor(0, 1);
-  lcd.print(angulo);
-  lcd.print(" grados");
+  lcd.print(fila2.substring(0, 16));
+  mensajeEnPantalla = true;
+  momentoMensaje = millis();
+}
+
+void mostrarAngulo(int angulo) {
+  mostrarMensaje("Servo:", String(angulo) + " grados");
+}
+
+// Cuando se acaba el tiempo del mensaje, vuelve el estado
+void revisarPantalla() {
+  if (mensajeEnPantalla && millis() - momentoMensaje >= DURACION_MENSAJE_MS) {
+    mostrarEstadoPuerta();
+  }
 }
