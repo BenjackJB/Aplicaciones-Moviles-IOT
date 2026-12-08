@@ -16,6 +16,7 @@ import com.example.accesorfid.bluetooth.ServicioBluetooth
 import com.example.accesorfid.bluetooth.ServidorBluetooth
 import com.example.accesorfid.datos.BaseDatos
 import com.example.accesorfid.datos.EventoGuardado
+import com.example.accesorfid.datos.UsuarioGestion
 import com.example.accesorfid.wifi.ClienteWifi
 import com.example.accesorfid.wifi.ModoConexion
 import kotlinx.coroutines.delay
@@ -27,13 +28,10 @@ import java.util.concurrent.Executors
 // historial. Lo importante queda en SQLite (clase BaseDatos).
 class EstadoAplicacion(app: Application) : AndroidViewModel(app) {
 
-    companion object {
-        // Maximo de claves malas seguidas antes de bloquear el ingreso.
-        private const val MAX_INTENTOS = 3
-
-        // Cuanto dura el bloqueo cuando se llega al maximo: 30 segundos.
-        private const val BLOQUEO_MS = 30_000L
-    }
+    // Claves malas seguidas y escalonado del bloqueo: estan en BaseDatos,
+    // porque el conteo y el bloqueo se guardan en la base para que
+    // sobrevivan si se cierra la app. La pantalla de login solo muestra
+    // lo que devuelve intentIngreso().
 
     // ---------------------------------------------------------------
     // Sesion
@@ -42,6 +40,10 @@ class EstadoAplicacion(app: Application) : AndroidViewModel(app) {
         private set
 
     var usuario by mutableStateOf("")
+        private set
+
+    /** Rol con el que entro la sesion: admin o comun. */
+    var rolSesion by mutableStateOf(BaseDatos.ROL_COMUN)
         private set
 
     var claveIngresada by mutableStateOf("")
@@ -55,10 +57,8 @@ class EstadoAplicacion(app: Application) : AndroidViewModel(app) {
     var mensajeErrorLogin by mutableStateOf("")
         private set
 
-    // Cuantos intentos fallidos seguidos llevo; vuelve a cero al entrar bien.
-    private var intentosFallidos = 0
-
-    // Hasta que momento (en milisegundos) esta bloqueado el ingreso.
+    // Hasta que momento (en milisegundos) esta bloqueado el ingreso de la
+    // cuenta que se esta intentando; lo usa la cuenta regresiva del login.
     private var bloqueoHasta = 0L
 
     // Para que no se lancen dos cuentas regresivas al mismo tiempo.
@@ -197,7 +197,8 @@ class EstadoAplicacion(app: Application) : AndroidViewModel(app) {
                 nuevo == EstadoConexion.CONECTADO && anterior == EstadoConexion.CONECTANDO ->
                     registrarEvento("Conexion WiFi establecida con el ESP32", BaseDatos.TIPO_SISTEMA)
             }
-        }
+        },
+        alAviso = { aviso -> registrarEvento(aviso, BaseDatos.TIPO_SISTEMA) }
     )
 
     /** Direccion IP del ESP32 (la red propia del ESP32 es 192.168.4.1). */
@@ -226,54 +227,66 @@ class EstadoAplicacion(app: Application) : AndroidViewModel(app) {
     // ---------------------------------------------------------------
     // Valido el login contra la tabla de usuarios de SQLite. La clave no se
     // compara tal cual: primero la paso a huella SHA-256 y comparo esa contra
-    // la que esta guardada en la base. Ademas llevo la cuenta de los intentos
-    // fallidos: si son 3 seguidos bloqueo el ingreso 30 segundos, para que
-    // nadie pueda estar probando claves sin parar.
+    // la que esta guardada en la base. Si la clave esta mal, la base suma el
+    // intento: con 3 seguidos bloquea la cuenta 20 minutos y cada
+    // reincidencia sube el tiempo (1 h, 4 h, 12 h, 24 h) hasta el bloqueo
+    // permanente. El bloqueo queda guardado, asi que sobrevive si se cierra
+    // la app.
     fun ingresar(usuario: String, clave: String) {
-        // Mientras dure el bloqueo ni siquiera reviso la clave.
-        if (System.currentTimeMillis() < bloqueoHasta) {
-            errorLogin = true
-            mensajeErrorLogin = "Cuenta bloqueada por intentos fallidos, espera " +
-                "${segundosDeBloqueo()} segundos"
-            registrarEvento("Ingreso bloqueado, la cuenta esta en espera", BaseDatos.TIPO_SESION)
-            return
-        }
-
-        if (base.usuarioValido(usuario, clave)) {
-            sesionIniciada = true
-            this.usuario = usuario.trim()
-            usuarioIngresado = ""
-            claveIngresada = ""
-            errorLogin = false
-            mensajeErrorLogin = ""
-            // Entró bien, así que dejo los intentos fallidos en cero.
-            intentosFallidos = 0
-            // Primero registro la sesion y despues recargo el historial, asi
-            // el inicio tambien aparece en la bitacora.
-            registrarEvento("Sesion iniciada por ${usuario.trim()}", BaseDatos.TIPO_SESION)
-            cargarHistorial()
-            // Si quedo guardado un modulo HC-05, la app se reconecta sola.
-            intentarReconexionAutomatica()
-        } else {
-            errorLogin = true
-            // Se registra el intento fallido (sin la clave) como auditoria.
-            val quién = usuario.trim().ifEmpty { "(sin usuario)" }
-            registrarEvento("Intento de sesion fallido para $quién", BaseDatos.TIPO_SESION)
-            intentosFallidos++
-            if (intentosFallidos >= MAX_INTENTOS) {
-                // Llegue al maximo: bloqueo el ingreso y arranco la cuenta
-                // regresiva que va actualizando el mensaje en pantalla.
-                bloqueoHasta = System.currentTimeMillis() + BLOQUEO_MS
-                mensajeErrorLogin = "Cuenta bloqueada, espera ${segundosDeBloqueo()} segundos"
+        val r = base.intentIngreso(usuario, clave)
+        when {
+            r.valido -> {
+                sesionIniciada = true
+                this.usuario = usuario.trim()
+                rolSesion = r.rol
+                usuarioIngresado = ""
+                claveIngresada = ""
+                errorLogin = false
+                mensajeErrorLogin = ""
+                // Corto la cuenta regresiva si estaba corriendo.
+                bloqueoHasta = 0L
+                // Primero registro la sesion y despues recargo el historial, asi
+                // el inicio tambien aparece en la bitacora.
                 registrarEvento(
-                    "Cuenta bloqueada tras $MAX_INTENTOS intentos fallidos",
+                    "Sesion iniciada por ${usuario.trim()} (rol ${r.rol})",
+                    BaseDatos.TIPO_SESION
+                )
+                cargarHistorial()
+                // Si quedo guardado un modulo HC-05, la app se reconecta sola.
+                intentarReconexionAutomatica()
+            }
+            r.permanente -> {
+                errorLogin = true
+                bloqueoHasta = 0L
+                mensajeErrorLogin =
+                    "Cuenta bloqueada permanentemente, pida al administrador que la desbloquee"
+                registrarEvento(
+                    "Ingreso bloqueado: la cuenta esta bloqueada permanentemente",
+                    BaseDatos.TIPO_SESION
+                )
+            }
+            r.bloqueadoHasta > 0L -> {
+                errorLogin = true
+                bloqueoHasta = r.bloqueadoHasta
+                mensajeErrorLogin = "Cuenta bloqueada, espera ${textoEspera()}"
+                registrarEvento(
+                    "Ingreso bloqueado por intentos fallidos, espera ${r.minutos} minutos",
                     BaseDatos.TIPO_SESION
                 )
                 arrancarCuentaBloqueo()
-            } else {
-                val faltan = MAX_INTENTOS - intentosFallidos
-                mensajeErrorLogin = "Usuario o contraseña incorrectos, te quedan " +
-                    "$faltan intentos"
+            }
+            else -> {
+                errorLogin = true
+                bloqueoHasta = 0L
+                val faltan = (BaseDatos.MAX_INTENTOS - r.intentos).coerceAtLeast(0)
+                mensajeErrorLogin = if (faltan > 0) {
+                    "Usuario o contraseña incorrectos, te quedan $faltan intentos"
+                } else {
+                    "Usuario o contraseña incorrectos"
+                }
+                // Se registra el intento fallido (sin la clave) como auditoria.
+                val quien = usuario.trim().ifEmpty { "(sin usuario)" }
+                registrarEvento("Intento de sesion fallido para $quien", BaseDatos.TIPO_SESION)
             }
         }
     }
@@ -285,21 +298,59 @@ class EstadoAplicacion(app: Application) : AndroidViewModel(app) {
         return ((restante + 999) / 1000).toInt().coerceAtLeast(1)
     }
 
-    // Cuenta regresiva del bloqueo: cada segundo refresco el mensaje con los
-    // segundos que faltan y, cuando se acaba, dejo el login como estaba
-    // para que se pueda volver a intentar. Uso viewModelScope para que corra
-    // en un hilo aparte y no congele la pantalla.
+    // ---------------------------------------------------------------
+    // Recuperacion de acceso (codigo de fabrica)
+    // ---------------------------------------------------------------
+    // Si una cuenta quedo bloqueada permanente (le puede pasar hasta al
+    // admin), quien tenga el codigo de recuperacion de fabrica puede
+    // levantar el bloqueo desde el login. El codigo no sirve para entrar:
+    // solo desbloquea la cuenta que este escrita en el campo de usuario.
+    fun recuperarAcceso(codigo: String): Boolean {
+        val ok = base.recuperarAcceso(usuarioIngresado, codigo)
+        registrarEvento(
+            if (ok) {
+                "Bloqueo levantado con el codigo de recuperacion para " +
+                    usuarioIngresado.trim().ifEmpty { "(sin usuario)" }
+            } else {
+                "Intento fallido de recuperacion de acceso"
+            },
+            BaseDatos.TIPO_SESION
+        )
+        if (ok) {
+            // Limpio el aviso de error y la cuenta regresiva para que el
+            // login quede listo para intentar ingresar.
+            errorLogin = false
+            mensajeErrorLogin = ""
+            bloqueoHasta = 0L
+        }
+        return ok
+    }
+
+    // Espera restante en un formato legible: segundos, minutos u horas,
+    // porque el bloqueo puede llegar a durar 24 horas.
+    private fun textoEspera(): String {
+        val seg = segundosDeBloqueo()
+        return when {
+            seg < 90 -> "$seg segundos"
+            seg < 5400 -> "${(seg + 59) / 60} minutos"
+            else -> "${(seg + 3599) / 3600} horas"
+        }
+    }
+
+    // Cuenta regresiva del bloqueo: cada segundo refresco el mensaje con lo
+    // que falta y, cuando se acaba, dejo el login como estaba para que se
+    // pueda volver a intentar. Uso viewModelScope para que corra en un hilo
+    // aparte y no congele la pantalla.
     private fun arrancarCuentaBloqueo() {
         if (bloqueoEnCurso) return
         bloqueoEnCurso = true
         viewModelScope.launch {
             while (System.currentTimeMillis() < bloqueoHasta) {
-                mensajeErrorLogin = "Cuenta bloqueada, espera ${segundosDeBloqueo()} segundos"
+                mensajeErrorLogin = "Cuenta bloqueada, espera ${textoEspera()}"
                 delay(1000)
             }
             // Se termino el bloqueo: limpio todo y vuelvo a dejar intentar.
             bloqueoHasta = 0L
-            intentosFallidos = 0
             errorLogin = false
             mensajeErrorLogin = ""
             bloqueoEnCurso = false
@@ -311,8 +362,70 @@ class EstadoAplicacion(app: Application) : AndroidViewModel(app) {
         clienteWifi.desconectar()
         sesionIniciada = false
         usuario = ""
+        rolSesion = BaseDatos.ROL_COMUN
         usuarioIngresado = ""
         claveIngresada = ""
+        usuariosGestion.clear()
+        mensajeGestion = ""
+    }
+
+    // ---------------------------------------------------------------
+    // Administracion de usuarios (solo para el rol admin)
+    // ---------------------------------------------------------------
+    /** Lista de usuarios con su rol y su bloqueo, para el panel de admin. */
+    val usuariosGestion = mutableStateListOf<UsuarioGestion>()
+
+    /** Ultimo resultado de una accion sobre los usuarios (crear, bloquear...). */
+    var mensajeGestion by mutableStateOf("")
+        private set
+
+    /** Vuelve a leer la lista de usuarios desde la base. */
+    fun recargarUsuarios() {
+        hiloBase.execute { refrescarListaUsuarios() }
+    }
+
+    /** Crea una cuenta nueva con rol admin o comun. */
+    fun crearUsuario(nombre: String, clave: String, rol: String) {
+        hiloBase.execute {
+            val error = base.crearUsuario(nombre, clave, rol)
+            mensajeGestion = error ?: "Usuario \"$nombre\" creado correctamente"
+            if (error == null) {
+                registrarEvento("Usuario $nombre creado con rol $rol", BaseDatos.TIPO_SESION)
+            }
+            refrescarListaUsuarios()
+        }
+    }
+
+    /** Bloquea una cuenta comun desde el panel: ya no puede ingresar. */
+    fun bloquearUsuario(nombre: String) {
+        hiloBase.execute {
+            base.bloquearUsuario(nombre)
+            mensajeGestion = "Usuario $nombre bloqueado"
+            registrarEvento("El administrador bloqueo a $nombre", BaseDatos.TIPO_SESION)
+            refrescarListaUsuarios()
+        }
+    }
+
+    /** Desbloquea una cuenta y le limpia los intentos fallidos. */
+    fun desbloquearUsuario(nombre: String) {
+        hiloBase.execute {
+            base.desbloquearUsuario(nombre)
+            mensajeGestion = "Usuario $nombre desbloqueado"
+            registrarEvento("El administrador desbloqueo a $nombre", BaseDatos.TIPO_SESION)
+            refrescarListaUsuarios()
+        }
+    }
+
+    /** Borra el mensaje de resultado que quedo en pantalla. */
+    fun limpiarMensajeGestion() {
+        mensajeGestion = ""
+    }
+
+    // Leo la lista de usuarios; va siempre en el hilo de la base.
+    private fun refrescarListaUsuarios() {
+        val lista = base.usuariosGestion()
+        usuariosGestion.clear()
+        usuariosGestion.addAll(lista)
     }
 
     // ---------------------------------------------------------------
@@ -338,6 +451,7 @@ class EstadoAplicacion(app: Application) : AndroidViewModel(app) {
         val tipo = when (filtroBitacora) {
             "Accesos" -> BaseDatos.TIPO_ACCESO
             "Comandos" -> BaseDatos.TIPO_COMANDO
+            "Sesiones" -> BaseDatos.TIPO_SESION
             "Sistema" -> BaseDatos.TIPO_SISTEMA
             else -> null
         }

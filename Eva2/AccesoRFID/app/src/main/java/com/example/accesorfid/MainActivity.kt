@@ -14,6 +14,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SettingsRemote
 import androidx.compose.material.icons.filled.Sensors
@@ -39,10 +41,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.accesorfid.datos.BaseDatos
 import com.example.accesorfid.ui.PantallaActivador
+import com.example.accesorfid.ui.PantallaBitacora
 import com.example.accesorfid.ui.PantallaConexion
 import com.example.accesorfid.ui.PantallaLogin
 import com.example.accesorfid.ui.PantallaMonitoreo
+import com.example.accesorfid.ui.PantallaUsuarios
 import com.example.accesorfid.ui.TemaAccesoRFID
 
 class MainActivity : ComponentActivity() {
@@ -77,7 +82,8 @@ fun AplicacionAcceso(estado: EstadoAplicacion = viewModel()) {
             onClaveChange = { estado.claveIngresada = it },
             onIngresar = {
                 estado.ingresar(estado.usuarioIngresado, estado.claveIngresada)
-            }
+            },
+            onRecuperar = { codigo -> estado.recuperarAcceso(codigo) }
         )
         return
     }
@@ -86,15 +92,28 @@ fun AplicacionAcceso(estado: EstadoAplicacion = viewModel()) {
 }
 
 // Contenido de la app ya logueada: barra arriba con el usuario y el estado
-// del Bluetooth, y abajo las tres pestañas.
+// del Bluetooth, y abajo las pestañas.
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ContenidoConNavegacion(estado: EstadoAplicacion) {
 
     // Usé rememberSaveable para que la pestaña elegida no se pierda si
-    // giro la pantalla.
+    // giro la pantalla. La bitácora es un registro de auditoría: la ve
+    // solo el rol admin, igual que la de Usuarios.
     var pestana by rememberSaveable { mutableIntStateOf(0) }
-    val nombres = listOf("Conexión", "Monitoreo", "Activador")
+    val esAdmin = estado.rolSesion == BaseDatos.ROL_ADMIN
+    val nombres = if (esAdmin) {
+        listOf("Conexión", "Monitoreo", "Activador", "Bitácora", "Usuarios")
+    } else {
+        listOf("Conexión", "Monitoreo", "Activador")
+    }
+    // Salto a la pestaña de la bitácora (indice 3). Si la sesion no es
+    // admin la pestaña no existe, y paso null para que Monitoreo ni
+    // muestre el boton.
+    val irABitacora: (() -> Unit)? = if (esAdmin) ({ pestana = 3 }) else null
+    // Si la sesion cambio de rol y la pestaña guardada ya no existe,
+    // vuelvo a la primera para no quedar en una pantalla vacia.
+    val pestanaEfectiva = if (pestana < nombres.size) pestana else 0
 
     // El Scaffold me da la barra de arriba, la de abajo y el espacio
     // de contenido en el medio.
@@ -122,14 +141,16 @@ fun ContenidoConNavegacion(estado: EstadoAplicacion) {
             NavigationBar {
                 nombres.forEachIndexed { indice, nombre ->
                     NavigationBarItem(
-                        selected = pestana == indice,
+                        selected = pestanaEfectiva == indice,
                         onClick = { pestana = indice },
                         icon = {
                             Icon(
                                 imageVector = when (indice) {
                                     0 -> Icons.Default.SettingsRemote
                                     1 -> Icons.Default.Sensors
-                                    else -> Icons.Default.PlayArrow
+                                    2 -> Icons.Default.PlayArrow
+                                    3 -> Icons.Default.History
+                                    else -> Icons.Default.People
                                 },
                                 contentDescription = nombre
                             )
@@ -155,7 +176,7 @@ fun ContenidoConNavegacion(estado: EstadoAplicacion) {
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text(
-                    text = "Usuario: ${estado.usuario}",
+                    text = "Usuario: ${estado.usuario} (${estado.rolSesion})",
                     style = MaterialTheme.typography.bodySmall
                 )
                 Text(
@@ -185,10 +206,14 @@ fun ContenidoConNavegacion(estado: EstadoAplicacion) {
             Spacer(modifier = Modifier.width(4.dp))
 
             // Acá cambio de pantalla según la pestaña elegida abajo.
-            when (pestana) {
+            // El boton "Ver completa" de Monitoreo salta a la pestaña de
+            // la bitácora (indice 3), que solo existe para el admin.
+            when (pestanaEfectiva) {
                 0 -> PantallaConexion(estado)
-                1 -> PantallaMonitoreo(estado)
+                1 -> PantallaMonitoreo(estado, irABitacora)
                 2 -> PantallaActivador(estado)
+                3 -> PantallaBitacora(estado)
+                else -> PantallaUsuarios(estado)
             }
         }
     }

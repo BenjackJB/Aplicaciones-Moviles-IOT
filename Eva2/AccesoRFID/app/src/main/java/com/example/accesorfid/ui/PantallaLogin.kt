@@ -2,6 +2,7 @@ package com.example.accesorfid.ui
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -21,8 +22,10 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -30,6 +33,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -45,12 +49,21 @@ fun PantallaLogin(
     mensajeError: String = "",
     onUsuarioChange: (String) -> Unit,
     onClaveChange: (String) -> Unit,
-    onIngresar: () -> Unit
+    onIngresar: () -> Unit,
+    // Intenta levantar un bloqueo permanente con el codigo de fabrica.
+    // Devuelve true si el codigo era valido.
+    onRecuperar: (String) -> Boolean = { false }
 ) {
     // verClave cambia la transformación del campo para mostrar u ocultar
     // lo que se escribe, y cargando evita mandar dos ingresos seguidos.
     var verClave by remember { mutableStateOf(false) }
     var cargando by remember { mutableStateOf(false) }
+
+    // Estado de la seccion de recuperacion de acceso.
+    var mostrarRecuperacion by remember { mutableStateOf(false) }
+    var codigoRecuperacion by remember { mutableStateOf("") }
+    var mensajeRecuperacion by remember { mutableStateOf<String?>(null) }
+    var recuperacionOk by remember { mutableStateOf(false) }
 
     // Column centrada y con scroll, porque en pantallas chicas o con el
     // teclado abierto los campos de abajo quedarían tapados.
@@ -164,6 +177,82 @@ fun PantallaLogin(
                 )
             } else {
                 Text("Ingresar")
+            }
+        }
+
+        Spacer(modifier = Modifier.height(24.dp))
+
+        // ---------------------------------------------------------
+        // Recuperacion de acceso: si una cuenta quedo bloqueada
+        // permanentemente, con el codigo de fabrica se levanta el
+        // bloqueo sin saber la clave. El codigo solo desbloquea,
+        // no entra a la app.
+        // ---------------------------------------------------------
+        if (!mostrarRecuperacion) {
+            TextButton(onClick = { mostrarRecuperacion = true }) {
+                Text("¿Cuenta bloqueada? Recuperar acceso")
+            }
+        } else {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                OutlinedTextField(
+                    value = codigoRecuperacion,
+                    onValueChange = {
+                        codigoRecuperacion = it
+                        mensajeRecuperacion = null
+                    },
+                    label = { Text("Código de recuperación") },
+                    singleLine = true,
+                    enabled = !cargando,
+                    leadingIcon = { Icon(Icons.Default.Lock, contentDescription = null) },
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            mostrarRecuperacion = false
+                            codigoRecuperacion = ""
+                            mensajeRecuperacion = null
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Cancelar")
+                    }
+                    Button(
+                        onClick = {
+                            val ok = onRecuperar(codigoRecuperacion)
+                            recuperacionOk = ok
+                            mensajeRecuperacion = if (ok) {
+                                "Bloqueo levantado, ya puede ingresar"
+                            } else {
+                                "Código incorrecto o usuario no encontrado"
+                            }
+                            if (ok) codigoRecuperacion = ""
+                        },
+                        enabled = codigoRecuperacion.isNotBlank() && !cargando,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Desbloquear")
+                    }
+                }
+
+                if (mensajeRecuperacion != null) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = mensajeRecuperacion ?: "",
+                        color = if (recuperacionOk) {
+                            Color(0xFF2E7D32)
+                        } else {
+                            MaterialTheme.colorScheme.error
+                        },
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                }
             }
         }
 

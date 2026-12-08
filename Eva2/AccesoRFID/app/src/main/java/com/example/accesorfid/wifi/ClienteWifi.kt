@@ -29,7 +29,10 @@ enum class ModoConexion {
 class ClienteWifi(
     private val contexto: Context,
     private val alRecibirLinea: (String) -> Unit,
-    private val alCambiarEstado: (EstadoConexion) -> Unit
+    private val alCambiarEstado: (EstadoConexion) -> Unit,
+    // Aviso de diagnostico (por ejemplo si el ESP32 no recibe al
+    // Arduino): la app lo muestra en la bitacora como evento de sistema.
+    private val alAviso: (String) -> Unit = {}
 ) {
 
     companion object {
@@ -181,7 +184,7 @@ class ClienteWifi(
     // Pruebo que el ESP32 responda y fijo en que modo quedo: con
     // /consola responde (firmware completo) o sin el (viejo).
     private fun abrirSesion(sincronizarCursor: Boolean) {
-        pedir("/")                      // si no responde, tira excepcion
+        val pagina = pedir("/")                      // si no responde, tira excepcion
         val consola = pedir("/consola") // "" significa firmware viejo
         if (consola.isEmpty()) {
             firmwareCompleto = false
@@ -193,7 +196,32 @@ class ClienteWifi(
                 cursor = extraerSiguiente(consola)
             }
         }
-        ultimoEstadoPagina = null
+
+        // Sincronizo el estado de la puerta con lo que dice la pagina
+        // web: asi, si ya estaba abierta antes de conectar, la app la
+        // muestra abierta en vez de quedarse en "CERRADA" hasta el
+        // proximo evento que mande el Arduino.
+        val abierto = when {
+            pagina.contains("PUERTA ABIERTA") -> true
+            pagina.contains("PUERTA CERRADA") -> false
+            else -> null   // la pagina dice "Conectando con el Arduino..."
+        }
+        if (abierto != null) {
+            if (abierto != ultimoEstadoPagina) {
+                alRecibirLinea(if (abierto) "PUERTA:ABIERTA" else "PUERTA:CERRADA")
+            }
+            ultimoEstadoPagina = abierto
+        } else {
+            ultimoEstadoPagina = null
+            // El ESP32 contesta pero no le llega nada del Arduino:
+            // casi siempre es el cableado D0/D1 o la velocidad serie.
+            if (sincronizarCursor) {
+                alAviso(
+                    "El ESP32 contesta pero no recibe estado del Arduino; " +
+                        "si sigue asi revisa los cables D0/D1"
+                )
+            }
+        }
     }
 
     // ------------------------------------------------------------

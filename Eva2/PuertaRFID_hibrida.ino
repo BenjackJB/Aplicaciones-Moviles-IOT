@@ -245,7 +245,11 @@ void leerPuenteEsp32() {
   }
 }
 
-// Ejecuta la orden que llego desde el ESP32
+// Ejecuta la orden que llego desde el ESP32. El puente manda los
+// botones de su pagina web como OPEN / CLOSE / STATUS, y la app manda
+// los comandos con formato CLAVE:VALOR (PUERTA:ABRIR, LAMPARA:ON,
+// ANGULO:90, MODO:..., DATO:...) a traves de /enviar. Los dos caminos
+// terminan en la misma funcion que usa el Bluetooth.
 void procesarOrdenPuente(String orden) {
   orden.trim();
   if (orden == "OPEN") {
@@ -255,6 +259,10 @@ void procesarOrdenPuente(String orden) {
   } else if (orden == "STATUS") {
     // El ESP32 usa STATE:... para su pagina web
     Serial.println(puertaAbierta ? F("STATE:OPEN") : F("STATE:CLOSED"));
+  } else if (orden.indexOf(':') > 0) {
+    // Comando CLAVE:VALOR enviado por la app: lo proceso igual que si
+    // hubiera llegado por Bluetooth.
+    procesarComando(orden);
   }
 }
 

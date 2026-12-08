@@ -10,23 +10,17 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Nfc
-import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SensorDoor
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -40,9 +34,11 @@ import com.example.accesorfid.wifi.ModoConexion
 
 // Pestaña de monitoreo. Muestra en vivo lo que manda el Arduino: el estado
 // de la conexión, si la puerta está abierta o cerrada y el último UID leído.
-// Abajo queda la bitácora con lo guardado en la base de datos.
+// Abajo queda un resumen de la bitácora, pero solo si la sesión es admin:
+// en ese caso onVerBitacora lleva a la pestaña Bitácora; si es null la
+// sección no se dibuja y el usuario común no ve el registro.
 @Composable
-fun PantallaMonitoreo(estado: EstadoAplicacion) {
+fun PantallaMonitoreo(estado: EstadoAplicacion, onVerBitacora: (() -> Unit)?) {
 
     Column(
         modifier = Modifier
@@ -181,128 +177,55 @@ fun PantallaMonitoreo(estado: EstadoAplicacion) {
         Spacer(modifier = Modifier.height(16.dp))
 
         // ---------------------------------------------------------
-        // Bitacora de eventos (en vivo + historial guardado en SQLite)
+        // Bitacora: solo un resumen aca y solo para el admin. La vista
+        // completa, con buscador y filtros, esta en la pestaña Bitacora.
         // ---------------------------------------------------------
-        // Encabezado de la bitácora: título y cuántos eventos quedaron
-        // guardados en la base de datos.
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = "Bitácora de eventos",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold
-            )
-            Text(
-                text = "${estado.eventosGuardados} guardados",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-
-        Spacer(modifier = Modifier.height(8.dp))
-
-        // Buscador sobre los eventos guardados en la base de datos. Busqué
-        // cómo hacerlo y me salió filtrando la lista que devuelve la consulta.
-        OutlinedTextField(
-            value = estado.busquedaBitacora,
-            onValueChange = {
-                estado.busquedaBitacora = it
-                estado.buscarEnHistorial()
-            },
-            label = { Text("Buscar en el historial") },
-            singleLine = true,
-            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-            trailingIcon = {
-                if (estado.busquedaBitacora.isNotEmpty() || estado.filtroBitacora != "Todos") {
-                    IconButton(onClick = { estado.limpiarBusqueda() }) {
-                        Icon(Icons.Default.Close, contentDescription = "Limpiar búsqueda")
+        if (onVerBitacora != null) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Bitácora de eventos",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = "${estado.eventosGuardados} guardados",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    TextButton(onClick = onVerBitacora) {
+                        Text("Ver completa")
                     }
                 }
-            },
-            modifier = Modifier.fillMaxWidth()
-        )
-
-        Spacer(modifier = Modifier.height(8.dp))
-
-        // Chips para filtrar por tipo de evento. Al tocar uno guardo el
-        // filtro y vuelvo a consultar la base.
-        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            listOf("Todos", "Accesos", "Comandos", "Sistema").forEach { opcion ->
-                FilterChip(
-                    selected = estado.filtroBitacora == opcion,
-                    onClick = {
-                        estado.filtroBitacora = opcion
-                        estado.buscarEnHistorial()
-                    },
-                    label = { Text(opcion, style = MaterialTheme.typography.labelSmall) }
-                )
             }
-        }
 
-        Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(8.dp))
 
-        // Con esto decido si muestro la consulta a la base o la bitácora
-        // en vivo.
-        val enBusqueda = estado.busquedaBitacora.isNotBlank() || estado.filtroBitacora != "Todos"
-
-        if (enBusqueda) {
-            // Resultados de la consulta a SQLite
-            Text(
-                text = "Resultados guardados: ${estado.eventosHistorial.size}",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.primary
-            )
-            Spacer(modifier = Modifier.height(4.dp))
-            // Le puse altura fija al LazyColumn porque si no crecía hasta
-            // el infinito y me salía de la pantalla.
+            // Los últimos eventos, de los más nuevos arriba. La lista
+            // entera (con búsqueda y filtros) está en la pestaña Bitácora.
             Card(modifier = Modifier.fillMaxWidth()) {
-                if (estado.eventosHistorial.isEmpty()) {
-                    Text(
-                        text = "No hay eventos guardados con esa búsqueda.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(12.dp)
-                    )
-                } else {
-                    LazyColumn(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(220.dp)
-                            .padding(12.dp),
-                        reverseLayout = true
-                    ) {
-                        items(estado.eventosHistorial) { evento ->
+                Column(modifier = Modifier.padding(12.dp)) {
+                    val recientes = estado.bitacora.take(5)
+                    if (recientes.isEmpty()) {
+                        Text(
+                            text = "Todavía no hay eventos en la bitácora.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        recientes.forEach { evento ->
                             Text(
-                                text = "[${evento.hora}] ${evento.detalle}",
+                                text = evento,
                                 style = MaterialTheme.typography.bodySmall,
                                 fontFamily = FontFamily.Monospace,
                                 modifier = Modifier.padding(vertical = 2.dp)
                             )
                         }
-                    }
-                }
-            }
-        } else {
-            // Sin búsqueda muestro la bitácora en vivo, con lo más nuevo
-            // abajo del todo gracias al reverseLayout.
-            Card(modifier = Modifier.fillMaxWidth()) {
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(220.dp)
-                        .padding(12.dp),
-                    reverseLayout = true
-                ) {
-                    items(estado.bitacora) { evento ->
-                        Text(
-                            text = evento,
-                            style = MaterialTheme.typography.bodySmall,
-                            fontFamily = FontFamily.Monospace,
-                            modifier = Modifier.padding(vertical = 2.dp)
-                        )
                     }
                 }
             }
