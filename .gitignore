@@ -49,3 +49,9 @@ captures/
 /*.pptx
 /*.zip
 /*.kt
+
+# ---------------------------------------------------------------------
+# Entregas de la evaluacion: carpeta de material de entrega.
+# No se sube al repo; solo va en el AAI y en el disco local.
+# ---------------------------------------------------------------------
+/Eva4/
